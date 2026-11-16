@@ -1,0 +1,6 @@
+Experimental host/join helpers
+
+These launchers require a compatible custom 9.0.2 runtime. They do not include or install it.
+For remote testing, configure your own private network and enter the host PC's reachable IPv4 address in config/radmin.ini. The host runs Host Radmin Match.exe; guests run Join Radmin Match.exe. Then use the game's Local Wireless menu if supported by that runtime.
+End-to-end matches between separate PCs have not been verified. A helper/network self-test passing does not prove gameplay synchronization.
+For Parsec, use one host PC with the ordinary offline launcher and configure each player's controller on that host. Do not use Local Wireless merely because you are connected through Parsec.

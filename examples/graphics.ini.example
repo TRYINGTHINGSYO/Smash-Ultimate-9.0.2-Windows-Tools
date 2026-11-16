@@ -1,0 +1,14 @@
+; Optional example, not a measured performance preset.
+renderer = vulkan
+window = windowed
+width = 1280
+height = 720
+vsync = auto
+latency = normal
+runahead = off
+gpu = auto
+console_mode = docked
+resolution_scale = 1.00
+anisotropic_filtering = game
+volume = 100
+profile = custom

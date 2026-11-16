@@ -1,0 +1,771 @@
+diff --git a/runtime/boot.c b/runtime/boot.c
+index 47248f5..7ddff85 100644
+--- a/runtime/boot.c
++++ b/runtime/boot.c
+@@ -497,6 +497,11 @@ int main(int argc, char **argv) {
+     register_unwind_imports();               /* installs the unwinder the C++ runtime calls on a throw */
+     register_sdk2_imports();                 /* SDK families (lifted sdk.elf code + offline service answers): fills only; after the C runtime because its self-test needs every handler */
+     { void audit_startup(void); audit_startup(); }   /* hostrt.c: fake audit / SSBU_STRICT (plan\FAKE_AUDIT.md) */
++    if (getenv("SSBU_NETWORK_SELFTEST")) {
++        int nnldn_network_selftest(const char *);
++        /* Stop the network workers before CRT/DLL teardown of this test-only run. */
++        ExitProcess(nnldn_network_selftest(getenv("SSBU_NETWORK_SELFTEST")));
++    }
+     display_init();
+     int seconds = argc > 2 ? atoi(argv[2]) : 0;      /* no number = no time limit (a player's launch); tests pass theirs */
+     /* the lifted code uses the host stack for every guest call: give it plenty */
+@@ -517,7 +522,7 @@ int main(int argc, char **argv) {
+                    g_main_ctx->in_import ? g_main_ctx->in_import : "guest code", (unsigned long long)g_main_ctx->import_from);
+             for (int i = 19; i < 29; i++) printf("  x%d %016llx%s", i, (unsigned long long)g_main_ctx->x[i], i % 3 == 0 ? "\n" : "");
+             printf("\n");
+-            {   /* the global std::map at 0x710593c3c0 the main thread walks: header and first nodes */
++            if (g_game_build != GAME_9_0_2_EXPERIMENTAL) {   /* 13.x-only diagnostic map; not a required gameplay address */
+                 uint64_t m = GA(0x710593c3c0ULL);
+                 printf("map header: [+0]=%llx [+8]=%llx [+10]=%llx  size=%llx\n", (unsigned long long)rd64(m),
+                        (unsigned long long)rd64(m + 8), (unsigned long long)rd64(m + 16), (unsigned long long)rd64(m + 24));
+diff --git a/runtime/hostrt.c b/runtime/hostrt.c
+index e132a2a..180e7a5 100644
+--- a/runtime/hostrt.c
++++ b/runtime/hostrt.c
+@@ -125,6 +125,18 @@ uint64_t ga(uint64_t a) {
+     if (g_game_build < 0) { printf("\nGA: game address %llx asked for before main.elf was read: stopping\n", (unsigned long long)a); report_and_exit(8); }
+     if (g_game_build == GAME_13_0_4 || a < GUEST_BASE || a >= GUEST_BASE + IMAGE_SIZE) return a;
+     uint64_t o = a - GUEST_BASE;
++    if (g_game_build == GAME_9_0_2_EXPERIMENTAL) {
++        /* Exact exported symbols verified in the local 9.0.2 ELF. Unmapped
++         * addresses stop here instead of inheriting the 13.0.5 relocation rule. */
++        if (o == 0x2c55e0 || o == 0x2c5620) return a;
++        /* Traced from the exported 9.0.2 malloc/free wrappers: malloc calls
++         * aligned_alloc with (16, size), free tail-calls free_default. */
++        if (o == 0x392dce0) return GUEST_BASE + 0x3746870;
++        if (o == 0x392e590) return GUEST_BASE + 0x3747120;
++        printf("\nGA: experimental 9.0.2 has no verified mapping for %llx: stopping\n", (unsigned long long)a);
++        report_and_exit(8);
++        return 0;
++    }
+     if (o >= 0x39c8000) return a + 0x1000;            /* 13.0.4's read-only data, data and bss: one page later */
+     int lo = 0, hi = (int)(sizeof g_code_13_0_5 / sizeof g_code_13_0_5[0]) - 1;
+     while (lo <= hi) {
+@@ -155,6 +167,8 @@ static void load_layout(FILE *f, const char *elf) {
+     g_main.text_size = load[0][1]; g_main.ro_start = load[1][0]; g_main.data_start = load[2][0]; g_main.file_image = load[2][0] + load[2][1];
+     if (g_main.text_size == 0x39c7e90) g_game_build = GAME_13_0_4;
+     else if (g_main.text_size == 0x39c8440) g_game_build = GAME_13_0_5;
++    else if (g_main.text_size == 0x37e0670 && getenv("SSBU_EXPERIMENTAL_9_0_2") &&
++             !strcmp(getenv("SSBU_EXPERIMENTAL_9_0_2"), "1")) g_game_build = GAME_9_0_2_EXPERIMENTAL;
+     else { fprintf(stderr, "%s: code size %#llx is not a build this runtime knows (13.0.4: 0x39c7e90, 13.0.5: 0x39c8440)\n", elf, (unsigned long long)g_main.text_size); exit(1); }
+     if (load[2][0] + load[2][2] > IMAGE_SIZE) { fprintf(stderr, "%s: the image (%#llx bytes with bss) does not fit IMAGE_SIZE\n", elf, (unsigned long long)(load[2][0] + load[2][2])); exit(1); }
+ }
+@@ -168,7 +182,7 @@ static void load_dynamic(void) {
+         else if (tag == 6) g_main.symtab = v; else if (tag == 5) g_main.strtab = v; else if (tag == 25) g_main.init_array = v; else if (tag == 27) g_main.init_arraysz = v;
+     }
+     printf("main: build %s, text %#llx, data at %#llx, RELA %#llx / %#llx, JMPREL %#llx / %#llx, SYMTAB %#llx, INIT_ARRAY %#llx / %#llx\n",
+-           g_game_build == GAME_13_0_5 ? "13.0.5" : "13.0.4", (unsigned long long)g_main.text_size, (unsigned long long)g_main.data_start,
++           g_game_build == GAME_9_0_2_EXPERIMENTAL ? "9.0.2 EXPERIMENTAL" : g_game_build == GAME_13_0_5 ? "13.0.5" : "13.0.4", (unsigned long long)g_main.text_size, (unsigned long long)g_main.data_start,
+            (unsigned long long)g_main.rela, (unsigned long long)g_main.relasz, (unsigned long long)g_main.jmprel, (unsigned long long)g_main.pltrelsz,
+            (unsigned long long)g_main.symtab, (unsigned long long)g_main.init_array, (unsigned long long)g_main.init_arraysz);
+ }
+diff --git a/runtime/hostrt.h b/runtime/hostrt.h
+index d1f1193..21b1b87 100644
+--- a/runtime/hostrt.h
++++ b/runtime/hostrt.h
+@@ -47,7 +47,7 @@ void cxxrt_mem_changed(uint64_t base, uint64_t size);
+ /* Game builds (hostrt.c, docs/VERSIONS.md). 13.0.4 is the reference: every game address written in the runtime is a
+  * 13.0.4 address, and GA() gives the address of the same thing in the build that runs (identity on 13.0.4). The layout
+  * of main (segments, relocation and symbol tables, init array) is read from main.elf at load, not written down. */
+-enum { GAME_13_0_4, GAME_13_0_5 };
++enum { GAME_13_0_4, GAME_13_0_5, GAME_9_0_2_EXPERIMENTAL };
+ extern int g_game_build;
+ typedef struct {
+     uint64_t text_size, ro_start, data_start, file_image;         /* offsets from GUEST_BASE; file_image = bytes stored in the ELF */
+diff --git a/runtime/net_relay.c b/runtime/net_relay.c
+index 2a59b4d..fc2137f 100644
+--- a/runtime/net_relay.c
++++ b/runtime/net_relay.c
+@@ -64,6 +64,7 @@
+ #include "net_relay.h"
+ #include "net_stats.h"
+ #include "gfx_options.h"
++#include "hostrt.h"
+ 
+ #pragma comment(lib, "ws2_32.lib")
+ #pragma comment(lib, "advapi32.lib")
+@@ -332,7 +333,7 @@ static void configure(void) {
+     else {
+         size_t l = strlen(g_build);
+         if (g_game_build >= 0)         /* players of 13.0.4 and 13.0.5 never share a room: the lobby and the LAN lobby part rooms by build */
+-            snprintf(g_build + l, sizeof g_build - l, "-%s", g_game_build == 1 ? "13.0.5" : "13.0.4");
++            snprintf(g_build + l, sizeof g_build - l, "-%s", g_game_build == GAME_9_0_2_EXPERIMENTAL ? "9.0.2-radmin1" : g_game_build == GAME_13_0_5 ? "13.0.5" : "13.0.4");
+         l = strlen(g_build);
+         if (g_nmods) snprintf(g_build + l, sizeof g_build - l, "+m%08x", g_mods_hash);      /* nor do different mod sets */
+     }
+diff --git a/runtime/nnldn.c b/runtime/nnldn.c
+index 189e385..357f741 100644
+--- a/runtime/nnldn.c
++++ b/runtime/nnldn.c
+@@ -914,6 +914,72 @@ static void so_accept(Ctx *c) {           /* no stream ever connects on the virt
+ /* ================================================================== registration */
+ #define SOK(n) "_ZN2nn6socket" n
+ #define LDNK(n) "_ZN2nn3ldn" n
++/* Integration fixture: two independent processes use the actual ldn state machine and
++ * virtual UDP sockets. This does not exercise the game's menus or battle simulation. */
++int nnldn_network_selftest(const char *role) {
++    Ctx c = {0};
++    int host = !strcmp(role, "host"), count = 0, fd;
++    uint8_t cfg[0x20] = {0}, sec[0x40] = {0}, user[0x40] = {0};
++    uint8_t room[NI_SIZE] = {0}, filter[0x60] = {0}, sa[16] = {16, 2};
++    const char payload[] = "ssbu-902-radmin-network-test";
++    char received[80] = {0};
++    uint64_t until;
++#define NT_CHECK(ok, label) do { if (!(ok)) { printf("NETWORK TEST FAILED: %s\n", label); return 1; } printf("NETWORK TEST PASS: %s\n", label); } while (0)
++    NT_CHECK(net_online(), "network enabled");
++    ldn_Initialize(&c); NT_CHECK(c.x[0] == 0, "ldn Initialize");
++    strcpy((char *)user, host ? "TestHost" : "TestGuest");
++    cfg[0x12] = 2;
++    if (host) {
++        ldn_OpenAccessPoint(&c); NT_CHECK(c.x[0] == 0, "open access point");
++        c.x[0] = (uintptr_t)cfg; c.x[1] = (uintptr_t)sec; c.x[2] = (uintptr_t)user;
++        ldn_CreateNetwork(&c); NT_CHECK(c.x[0] == 0, "create room");
++    } else {
++        ldn_OpenStation(&c); NT_CHECK(c.x[0] == 0, "open station");
++        until = ms_now() + 15000;
++        do {
++            c.x[0] = (uintptr_t)room; c.x[1] = (uintptr_t)&count; c.x[2] = 1; c.x[3] = (uintptr_t)filter;
++            ldn_Scan(&c); if (!count) Sleep(100);
++        } while (!count && ms_now() < until);
++        NT_CHECK(count == 1, "discover room");
++        c.x[0] = (uintptr_t)room; c.x[1] = (uintptr_t)sec; c.x[2] = (uintptr_t)user; c.x[3] = 0;
++        ldn_Connect(&c); NT_CHECK(c.x[0] == 0, "join room");
++    }
++    until = ms_now() + 15000;
++    while (nnldn_players() != 2 && ms_now() < until) Sleep(50);
++    NT_CHECK(nnldn_players() == 2, "two room members");
++    c.x[0] = 2; c.x[1] = 2; c.x[2] = 0;
++    so_socket(&c); fd = (int)c.x[0]; NT_CHECK(fd >= 0, "UDP socket");
++    sa[2] = 0xA0; sa[3] = 0x28; /* virtual UDP 41000 */
++    c.x[0] = fd; c.x[1] = (uintptr_t)sa; c.x[2] = sizeof sa;
++    so_bind(&c); NT_CHECK(c.x[0] == 0, "UDP bind");
++    uint8_t pollfd[8] = {0};
++    memcpy(pollfd, &fd, 4); pollfd[4] = 1;
++    /* Repeat while the other side binds; both must receive the exact payload. */
++    until = ms_now() + 10000;
++    int got = 0;
++    while (ms_now() < until) {
++        uint32_t peer = nnldn_other_ip();
++        sa[4] = peer >> 24; sa[5] = peer >> 16; sa[6] = peer >> 8; sa[7] = peer;
++        c.x[0] = fd; c.x[1] = (uintptr_t)payload; c.x[2] = sizeof payload; c.x[3] = 0;
++        c.x[4] = (uintptr_t)sa; c.x[5] = sizeof sa; so_sendto(&c);
++        c.x[0] = (uintptr_t)pollfd; c.x[1] = 1; c.x[2] = 100; so_poll(&c);
++        int ready = c.x[0] == 1;
++        if (ready) {
++            c.x[0] = fd; c.x[1] = (uintptr_t)received; c.x[2] = sizeof received; c.x[3] = 0;
++            so_recv(&c);
++        }
++        if (ready && c.x[0] == sizeof payload && !memcmp(received, payload, sizeof payload)) {
++            got = 1;
++            /* Stay connected briefly so both sides observe success. */
++            if (until > ms_now() + 1000) until = ms_now() + 1000;
++        }
++        Sleep(50);
++    }
++    NT_CHECK(got, "bidirectional UDP payload");
++    printf("NETWORK TEST COMPLETE: %s\n", role);
++    return 0;
++#undef NT_CHECK
++}
+ void nnldn_register(void) {
+     if (!net_online()) return;
+     static const ImportDef defs[] = {
+diff --git a/runtime/nnmisc.c b/runtime/nnmisc.c
+index 464f4ed..74cf8a6 100644
+--- a/runtime/nnmisc.c
++++ b/runtime/nnmisc.c
+@@ -803,7 +803,7 @@ static void socket_swap32(Ctx *c) { RET(bswap32((uint32_t)A0)); }
+ 
+ /* nn::oe::GetDisplayVersion(DisplayVersion *): char[16], the version string of the running update (the build main.elf is,
+  * hostrt.c). ARCropolis installs nothing unless it knows the version ([doc] nnsdk-rs oe.rs DisplayVersion { name: [u8; 16] }). */
+-static void oe_GetDisplayVersion(Ctx *c) { memset((void *)(uintptr_t)A0, 0, 16); memcpy((void *)(uintptr_t)A0, g_game_build == GAME_13_0_5 ? "13.0.5" : "13.0.4", 6); }
++static void oe_GetDisplayVersion(Ctx *c) { const char *v = g_game_build == GAME_9_0_2_EXPERIMENTAL ? "9.0.2" : g_game_build == GAME_13_0_5 ? "13.0.5" : "13.0.4"; memset((void *)(uintptr_t)A0, 0, 16); memcpy((void *)(uintptr_t)A0, v, strlen(v)); }
+ static void oe_ExitApplication(Ctx *c) {
+     printf("\na plugin asked the application to exit (nn::oe::ExitApplication, caller 0x%llx): stopping.\n", (unsigned long long)c->x[30] - 4);
+     trace_printf("nn::oe::ExitApplication (caller 0x%llx)\n", (unsigned long long)c->x[30] - 4);
+diff --git a/runtime/nnmovie_mf.c b/runtime/nnmovie_mf.c
+index 41fd3c9..bf73d96 100644
+--- a/runtime/nnmovie_mf.c
++++ b/runtime/nnmovie_mf.c
+@@ -2042,6 +2042,9 @@ static void aout_flush_hook(Ctx *c, void *user) {
+ int hook_install(uint64_t addr, void (*repl)(Ctx *, void *), void *user, ImportFn *orig);      /* fighter_sdk\hook_host.c (in nnro.c) */
+ static void aout_hooks(void) {
+     static int done; if (done++) return;
++    /* The 13.x-only flush race workaround assumes a private object layout.
++     * Preserve 9.0.2's own flush implementation until that layout is verified. */
++    if (g_game_build == GAME_9_0_2_EXPERIMENTAL) return;
+     if (getenv("SSBU_MOVIE_NO_FLUSH_GUARD")) return;
+     g_mtx_lock = import_lookup("_ZNSt3__15mutex4lockEv"); g_mtx_unlock = import_lookup("_ZNSt3__15mutex6unlockEv");
+     int id = hook_install(GA(0x71036f6070ULL), aout_flush_hook, NULL, &g_orig_aout_flush);
+diff --git a/runtime/nnpad_sdl.c b/runtime/nnpad_sdl.c
+index 23efc83..c9df675 100644
+--- a/runtime/nnpad_sdl.c
++++ b/runtime/nnpad_sdl.c
+@@ -388,6 +388,13 @@ static int slot_usable(int p, const char *guid) {            /* configured reser
+     return 1;
+ }
+ static int slot_taken(int p) { for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored && g_dev[i].slot == p) return 1; return 0; }
++/* An explicitly assigned keyboard is merged with that player's pad, as the
++ * configuration promises. Only automatic keyboard assignment reserves a slot. */
++static int keyboard_reserves_slot(int p) {
++    const char *override = getenv("SSBU_KEYBOARD_PLAYER");
++    int explicit_player = override && atoi(override) > 0;
++    return p == g_kb_slot && g_cfg.kb_player == -2 && !explicit_player;
++}
+ static int gca_port_from_name(const char *name) {      /* "GameCube Controller (port 2)" -> 1; "... (adapter 2, port 3)" -> 6; else -1 (nnpad_gca.c names them) */
+     const char *p = strstr(name, "port "), *a = strstr(name, "adapter ");
+     if (!p || strncmp(name, "GameCube Controller (", 21)) return -1;
+@@ -398,13 +405,13 @@ static int assign_slot(const Dev *d) {
+     for (int p = 0; p < 8; p++) if (g_cfg.pguid[p][0] && !_stricmp(g_cfg.pguid[p], d->guid) && !slot_taken(p)) return p;
+     for (int i = 0; i < g_mem_n; i++) {
+         int p = g_mem[i].slot;
+-        if (!_stricmp(g_mem[i].guid, d->guid) && !slot_taken(p) && slot_usable(p, d->guid) && p != g_kb_slot) return p;
++        if (!_stricmp(g_mem[i].guid, d->guid) && !slot_taken(p) && slot_usable(p, d->guid) && !keyboard_reserves_slot(p)) return p;
+     }
+     if (d->gca) {      /* adapter port N is player N when that slot is free */
+         int p = gca_port_from_name(d->name);
+-        if (p >= 0 && !slot_taken(p) && slot_usable(p, d->guid) && !g_cfg.pguid[p][0] && p != g_kb_slot) return p;
++        if (p >= 0 && !slot_taken(p) && slot_usable(p, d->guid) && !g_cfg.pguid[p][0] && !keyboard_reserves_slot(p)) return p;
+     }
+-    for (int p = 0; p < 8; p++) if (!slot_taken(p) && slot_usable(p, d->guid) && !g_cfg.pguid[p][0] && p != g_kb_slot) return p;
++    for (int p = 0; p < 8; p++) if (!slot_taken(p) && slot_usable(p, d->guid) && !g_cfg.pguid[p][0] && !keyboard_reserves_slot(p)) return p;
+     return -1;
+ }
+ static void remember(const char *guid, int slot) {
+@@ -1356,6 +1363,35 @@ int nnpad_selftest(const NnHidHooks *h) {
+     for (int i = 0; i < 8; i++) { if (id[i] && js[i]) { SDL_CloseJoystick(js[i]); SDL_DetachVirtualJoystick(id[i]); } }
+     settle();
+     check(h->style(0) == 0 && h->style(7) == 0, "all pads detached: no player present");
++    /* Regression: keyboard resolved before a pad is plugged in. An explicit
++     * shared player must not push that pad into player 2. */
++    {
++        /* Earlier overflow tests can leave an unassigned virtual device alive.
++         * Detach the fixture completely before asserting exact player slots. */
++        int count = 0;
++        SDL_JoystickID *fixture = SDL_GetJoysticks(&count);
++        for (int i = 0; i < count; i++) if (SDL_IsJoystickVirtual(fixture[i])) SDL_DetachVirtualJoystick(fixture[i]);
++        SDL_free(fixture); settle();
++        SDL_JoystickID a, b;
++        NnPadState state;
++        _putenv_s("SSBU_KEYBOARD_PLAYER", "");
++        write_text(path, "[general]\r\nlayout = labels\r\n[keyboard]\r\nplayer = 1\r\n");
++        lock(); cfg_load(0); g_kb_slot = -3; g_mem_n = 0; unlock();
++        check(nnpad_keyboard_player() == 0, "shared profile: keyboard starts as player 1 before hot-plug");
++        a = vj_make(14, 0x701, 1, 0); settle();
++        SDL_Joystick *j = SDL_OpenJoystick(a);
++        check(nnpad_present(0), "shared profile: first hot-plugged controller is also player 1");
++        vj_clear(j, SDL_GAMEPAD_BUTTON_COUNT, 6);
++        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, true); settle();
++        nnpad_get(0, &state);
++        check((state.buttons & 1) != 0, "shared profile: printed A reaches player 1 as Nintendo A");
++        b = vj_make(15, 0x702, 1, 0); settle();
++        check(nnpad_present(0) && dev_of(1) && dev_of(1)->id == b, "shared profile: second controller becomes player 2");
++        SDL_CloseJoystick(j); SDL_DetachVirtualJoystick(a); settle();
++        a = vj_make(14, 0x701, 1, 0); settle();
++        check(dev_of(0) && dev_of(0)->id == a && dev_of(1) && dev_of(1)->id == b, "shared profile: controller reconnects to player 1");
++        SDL_DetachVirtualJoystick(a); SDL_DetachVirtualJoystick(b); settle();
++    }
+     h->test_mode(0);
+     printf("pad self-test: %d passed, %d failed\n", g_t_pass, g_t_fail);
+     printf("PAD SELFTEST %s (%d/%d)\n", g_t_fail ? "FAILED" : "PASSED", g_t_pass, g_t_pass + g_t_fail);
+diff --git a/runtime/nvn_gl.c b/runtime/nvn_gl.c
+index 8908458..3d5e5a1 100644
+--- a/runtime/nvn_gl.c
++++ b/runtime/nvn_gl.c
+@@ -4112,7 +4112,9 @@ static void prog_set_shaders_(Ctx *c) {
+         dump_stage_all(p->serial, i, control, data);
+         /* V1 session 6: a program made by FUN_71000382a0 (13.0.4; the caller's return address lies in it) comes from a variation
+          * of a "BNSH" container; that function keeps its third argument, the variation's program inside the file, in x20 */
+-        if (g_rb == &rb_vk && i == 0 && c->x[30] - GA(0x71000382a0ull) < 2884) { LONG64 tb = pf_now(); nvn_vk_container_seen(control, c->x[20]); nvn_setsh_part[1] += pf_now() - tb; }
++        /* This look-ahead hint relies on a 13.x caller's register allocation.
++         * Older builds use normal shader discovery rather than guessing x20. */
++        if (g_game_build != GAME_9_0_2_EXPERIMENTAL && g_rb == &rb_vk && i == 0 && c->x[30] - GA(0x71000382a0ull) < 2884) { LONG64 tb = pf_now(); nvn_vk_container_seen(control, c->x[20]); nvn_setsh_part[1] += pf_now() - tb; }
+         {   static int diag = -1; static LONG nd;      /* SSBU_SHADER_SRC_LOG=<n>: where the first n heap-held stages come from (guest return addresses, the memory around the control section) */
+             if (diag < 0) diag = getenv("SSBU_SHADER_SRC_LOG") ? atoi(getenv("SSBU_SHADER_SRC_LOG")) : 0;
+             if (diag && (control >> 28) != 0x710 && InterlockedIncrement(&nd) <= diag) {
+diff --git a/runtime/nvn_vk.c b/runtime/nvn_vk.c
+index 59cce3c..adc6315 100644
+--- a/runtime/nvn_vk.c
++++ b/runtime/nvn_vk.c
+@@ -38,6 +38,7 @@
+ #endif
+ #include "nvn_front.h"
+ #include "gfx_options.h"
++#include "hostrt.h"
+ #define P(a) ((void *)(uintptr_t)(a))                     /* guest addresses are host addresses (as in nvn_gl.c) */
+ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties *dext, uint32_t ndext);     /* nvn_vk_draw.c (included at the end) */
+ static void vkd_init(void);
+diff --git a/runtime/nvn_vk_m4.c b/runtime/nvn_vk_m4.c
+index eb25463..2636be4 100644
+--- a/runtime/nvn_vk_m4.c
++++ b/runtime/nvn_vk_m4.c
+@@ -1649,6 +1649,7 @@ static void prewarm_start(void) {
+     g_predict = D.has_eds3 && D.has_vids && getenv("SSBU_VK_PREDICT") && atoi(getenv("SSBU_VK_PREDICT"));
+     g_scan_on = D.has_eds3 && !(getenv("SSBU_VK_LOOKAHEAD") && !atoi(getenv("SSBU_VK_LOOKAHEAD")));
+     g_cscan = !(getenv("SSBU_VK_CSCAN") && !atoi(getenv("SSBU_VK_CSCAN")));                              /* session 6: the container scan */
++    if (g_game_build == GAME_9_0_2_EXPERIMENTAL) g_cscan = 0;
+     g_cpredict = D.has_eds3 && D.has_vids && !(getenv("SSBU_VK_CPREDICT") && !atoi(getenv("SSBU_VK_CPREDICT")));      /* and the pipelines of a container's pass signatures for all its pairs */
+     g_cscan_log = getenv("SSBU_VK_CSCAN_LOG") && atoi(getenv("SSBU_VK_CSCAN_LOG"));
+     if (getenv("SSBU_VK_CSCAN_STEP") && atoi(getenv("SSBU_VK_CSCAN_STEP")) >= 8) g_cscan_step = (uint64_t)atoi(getenv("SSBU_VK_CSCAN_STEP")) & ~7ull;
+@@ -2089,6 +2090,9 @@ static int cont_stage(uint64_t control, uint64_t data, SSrc *o) {      /* as nvn
+ static int cont_walk(uint64_t base, uint64_t size, int tag, int *njobs, uint64_t obase) {
+     uint64_t end = base + size, blk = base + (g32(base + 0x14) >> 16), voff[3] = {0, 8, 0x10}, soff[6] = {8, 0x10, 0x18, 0x20, 0x28, 0x30};
+     *njobs = 0;
++    /* The bulk/preload walker uses 13.x private game tables. 9.0.2 still
++     * translates each shader handed to NVN, without this optional look-ahead. */
++    if (g_game_build == GAME_9_0_2_EXPERIMENTAL) return -1;
+     if (blk + 0x28 > end || g32(blk) != 0x63737267u) return -1;      /* "grsc" */
+     int nvar = (int)g32(blk + 0x1C);
+     uint64_t vars = g64(blk + 0x20);
+@@ -2554,6 +2558,7 @@ static void prep_start(void) {
+     const char *e = getenv("SSBU_VK_PREP");
+     if (getenv("SSBU_VK_SWEEP_LOG") && atoi(getenv("SSBU_VK_SWEEP_LOG"))) CloseHandle(CreateThread(NULL, 0, sweep_main, NULL, 0, NULL));
+     int on = e ? atoi(e) != 0 : (D.has_gpl && gpl_sep());
++    if (g_game_build == GAME_9_0_2_EXPERIMENTAL) on = 0;
+     if (getenv("SSBU_VK_PREP_FIGHT")) g_prep_fight_cap = atoi(getenv("SSBU_VK_PREP_FIGHT"));
+     g_prep_cap = g_pw_nthread > 1 ? g_pw_nthread / 2 : 1;
+     if (getenv("SSBU_VK_PREP_WORKERS") && atoi(getenv("SSBU_VK_PREP_WORKERS")) > 0) g_prep_cap = atoi(getenv("SSBU_VK_PREP_WORKERS"));
+diff --git a/scripts/setup.py b/scripts/setup.py
+index bf0f546..4c9b2c3 100644
+--- a/scripts/setup.py
++++ b/scripts/setup.py
+@@ -919,6 +919,8 @@ def step_convert(cx):
+         seg0 = next((l for l in out.splitlines() if l.startswith('seg 0')), '')
+         got = int(seg0.split('size ')[1].split()[0], 16) if 'size ' in seg0 else 0
+         known = GAME_BUILDS.get(got) if name == 'main' else got == SDK_TEXT_SIZE
++        if name == 'main' and got == 0x37e0670 and getattr(cx.a, 'experimental_9_0_2', False):
++            known = '9.0.2'
+         if 'MISMATCH' in out or not known:
+             raise Fail('%s is not a build this port knows (code size %#x, or a segment hash mismatch): it handles Super Smash Bros. '
+                        'Ultimate %s (update applied). Your dump is from another version: usually an older update (13.0.3 or '
+@@ -1264,6 +1266,7 @@ def how_to_run(cx):
+ def main():
+     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+     ap.add_argument('--dump', help='folder with exefs\\ and romfs\\ (and optionally sysdata\\) dumped from your console')
++    ap.add_argument('--experimental-9-0-2', action='store_true', help='research build: accept the verified 9.0.2 layout; requires a separately built experimental host runtime')
+     ap.add_argument('--exefs'), ap.add_argument('--romfs'), ap.add_argument('--sysdata')
+     ap.add_argument('--target', choices=('windows', 'linux', 'macos'), default='windows', help='windows (default: the Windows exe), linux (a native Linux build: BUILDING_LINUX.md) or macos (Apple Silicon: BUILDING_MAC.md)')
+     ap.add_argument('--tools-only', action='store_true', help='only check the tools (step deps, no dump needed; --target linux / macos)')
+diff --git a/tests/seq_battle_9_0_2.txt b/tests/seq_battle_9_0_2.txt
+new file mode 100644
+index 0000000..7a9ff0b
+--- /dev/null
++++ b/tests/seq_battle_9_0_2.txt
+@@ -0,0 +1,30 @@
++# 9.0.2: dismiss first-run DLC announcements before the main menu.
++# Boot -> battle (Mario vs CPU), for SSBU_SEQ (see nnhid.c). Lines starting with # are dropped by tests/run_battle.sh.
++# Screens are recognised by their draw count per frame, so loading times do not matter.
++# opening movie created and playing (24 draws); it ignores A for the first seconds: press A every 200 polls until the title logo (39-41 draws) is up
++@movie
++@draws:22-26/30
++@until:36-44/30:Z/200
++# title -> main menu (746-759 draws); "Mischia" (Smash) is the item under the cursor
++30:Z
++@until:700-800/40:Z/180 30:Z
++# Smash menu (same draw count): "Incontro normale" is the default item -> rules screen (384 draws)
++150:Z
++# rules -> stage select (274-289 draws): A picks the stage under the hand, the first one (Battlefield)
++@draws:370-400/40 30:Z
++@draws:270-295/40 30:Z
++# loading (45 draws), then character select (185-199 draws): P1 hand starts on its panel at about (340,415) of 960x540
++@draws:175-205/60
++# hand up to the first portrait row, left onto Mario, A = pick. Player 2 is already a level 3 CPU with a random fighter.
++30:u/30 20:l/18 30:Z
++# "Ready to fight" banner (200-205 draws): move the hand onto it and press A = start the battle
++60:r/50 20:d/8 30:Z
++# loading splash (38-45 draws), then the battle itself (more than 205 draws per frame); the countdown takes about 250 polls
++@draws:30-60/20
++@draws:206-450/60
++280
++# player 1 acts: walk right, jab (A), walk left, jump (X), special (B), smash-like A with the stick, repeated
++60:r/50 10:Z 25:Z 25:Z 40:l/50 10:C 40:X 30:l/30 10:Z 40:r/20 5:Z 60:C/4 20:Z 40:d/20 10:X
++60:r/50 10:Z 25:Z 25:Z 40:l/50 10:C 40:X 30:l/30 10:Z 40:r/20 5:Z 60:C/4 20:Z 40:u/6 10:X
++60:r/50 10:Z 25:Z 25:Z 40:l/50 10:C 40:X 30:l/30 10:Z 40:r/20 5:Z 60:C/4 20:Z 40:d/20 10:X
++60:r/50 10:Z 25:Z 25:Z 40:l/50 10:C 40:X 30:l/30 10:Z 40:r/20 5:Z 60:C/4 20:Z 40:u/6 10:X
+diff --git a/tools/port/OLDER_BUILDS.md b/tools/port/OLDER_BUILDS.md
+new file mode 100644
+index 0000000..08d2f2c
+--- /dev/null
++++ b/tools/port/OLDER_BUILDS.md
+@@ -0,0 +1,106 @@
++# Older-build research: tested with 9.0.2
++
++This branch now builds an experimental native 9.0.2 executable. Startup,
++the title screen, DLC notices, reward menus and four-fighter demonstration
++battles have run. SDK self-tests report zero failures. Player-controlled
++match completion and broad game-mode compatibility are not yet verified.
++
++The normal version gate is retained. `setup.py --experimental-9-0-2` accepts
++this older layout explicitly, and the custom runtime requires
++`SSBU_EXPERIMENTAL_9_0_2=1`. The supplied launcher sets it, disables online
++play/run-ahead, and skips movies for the current validation profile.
++
++The downloadable research kit is an overlay for the OpenSmash-Ultimate
++repository, tested at commit `fea28c1`. Copy its `tools/port/` files into
++the same location in a checkout of
++https://github.com/OpenSmash-Ultimate/ssbu-recomp before using the commands
++below. The probe reads that checkout's runtime sources and SDK root list;
++it is not designed to run independently of the repository. The kit includes
++the generated compatibility report but no dump or translated game code.
++
++## What was tested
++
++The local 9.0.2 update's ExeFS extracted successfully. All three segments of
++both main and SDK passed the NSO embedded SHA-256 checks. The base NSP inside
++the RAR archive was usable; the separate loose base NSP was not a valid NSP.
++Base plus update produced a readable RomFS, whose archive version is 0x90002.
++The archive reader extracted 92 NRO modules and verified all 92 module paths
++and file-name hashes.
++
++The existing exception-aware translator produced 1,135 C translation units
++for 109,589 function entries. It emitted 179,911 unimplemented markers, of
++which 528 fall within unwind function ranges; Capstone identified those 528
++words as invalid AArch64 encodings. Remaining markers are outside those
++ranges, including padding and metadata. This does not establish reachability,
++instruction correctness, compilability or successful execution.
++
++All 457 named SDK roots exist, and SDK text size matches upstream. This is
++evidence for investigating reuse, not a byte-for-byte SDK comparison.
++
++The new `probe_older_build.py` inventories runtime address obligations using
++the upstream source scanner and the matching decompilation's public function
++metadata. It found 95 unresolved addresses across the runtime and optional
++features, plus two exact-name startup symbol candidates. A matching symbol
++name is not proof of behavioral or ABI equivalence.
++
++99 local DLC packages were inventoried into `build/config/dlc.txt`. Later
++fighters require their actual content in the game update; listing their DLC
++IDs cannot add missing fighters, stages or assets to an older archive.
++
++## Reproduce the analysis
++
++Use your own converted AArch64 `main.elf` and `sdk.elf`, produced with
++`tools/extract/nso2elf.py`. The example below assumes they are stored under
++`build/binaries/9.0.2/`. These steps do not change the runtime's version gate.
++
++Public address/name/size metadata is from:
++https://github.com/sbergeron42/ssbu-decomp/blob/master/data/functions.csv
++It is not a substitute for a verified reference executable when identifying
++stripped functions or game object layouts.
++
++From the repository root, with the Python dependencies installed:
++
++```powershell
++$env:RECOMP_BIN = (Resolve-Path build/binaries/9.0.2).Path
++New-Item -ItemType Directory build/older-research -Force | Out-Null
++Push-Location build/older-research
++try {
++    python -u ../../tools/lifter/recomp_eh.py gen_eh 8
++} finally {
++    Pop-Location
++}
++python tools/port/probe_older_build.py `
++    --main build/binaries/9.0.2/main.elf `
++    --sdk build/binaries/9.0.2/sdk.elf `
++    --reference-functions build/older-research/reference-functions.csv `
++    --generated build/older-research/gen_eh `
++    --out build/older-research/compatibility.json
++```
++
++The probe uses only the Python standard library and the existing
++`tools/port/verify_13_0_5.py` helper. The translator is upstream code.
++Reports contain hashes, addresses, names and counts, not keys or game bytes.
++
++## Remaining work
++
++1. Identify and validate runtime function/data mappings for this build. Use
++   symbol evidence plus binary analysis; do not infer a global address delta.
++2. Check SDK contents, ABI and game structure layouts; verify hardcoded
++   offsets and optional feature hooks against the older executable.
++3. Build a dedicated host runtime with a checked 9.0.2 version profile, game
++   DLL and older NRO modules. The current prebuilt runtime is insufficient.
++4. Run differential instruction tests, startup tests and a complete local
++   match with graphics, sound, controls and an isolated save directory.
++5. Enable only DLC whose content is actually present in the older update.
++
++The original compatibility inventory predates the runnable build. Its
++`research_only_not_playable` label describes that static inventory, not the
++new executable. Only two exact startup mappings and the allocator/free
++mappings traced from exported malloc/free are currently enabled. Several
++13.x-specific diagnostics, movie hooks and shader look-ahead optimizations
++are skipped on 9.0.2. Other unmapped feature addresses still stop explicitly.
++
++All 1,137 generated main C files compiled at -O0 without failures; all 92
++NRO modules also compiled. The custom host and game DLL linked successfully.
++Four-fighter demonstrations rendered at roughly 25–30 fps in this initial
++unoptimized build, with shader stalls on first use. This is not a 60 fps claim.
+diff --git a/tools/port/launcher_9_0_2.c b/tools/port/launcher_9_0_2.c
+new file mode 100644
+index 0000000..82e0206
+--- /dev/null
++++ b/tools/port/launcher_9_0_2.c
+@@ -0,0 +1,105 @@
++/* Local, relocatable launcher for the experimental 9.0.2 build. GPL-3.0. */
++#ifndef UNICODE
++#define UNICODE
++#endif
++#ifndef _UNICODE
++#define _UNICODE
++#endif
++#include <windows.h>
++#include <wchar.h>
++#include <stdio.h>
++#ifndef NETWORK_MODE
++#define NETWORK_MODE 0 /* 0 offline, 1 Radmin host, 2 Radmin join */
++#endif
++
++int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show) {
++    wchar_t root[2048], runtime[2048], exe[2048], elf[2048], command[8192], path[2048], log[2048];
++    SYSTEMTIME now;
++    STARTUPINFOW start = {sizeof start};
++    PROCESS_INFORMATION child = {0};
++    SECURITY_ATTRIBUTES security = {sizeof security, NULL, TRUE};
++    (void)instance; (void)previous; (void)show;
++    int test = wcsstr(args, L"--test") != NULL;
++    DWORD root_length = GetModuleFileNameW(NULL, root, 2048);
++    if (!root_length || root_length >= 2048) return 2;
++    wchar_t *slash = wcsrchr(root, L'\\');
++    if (!slash) return 2;
++    *slash = 0;
++#define PATH(dest, suffix) _snwprintf_s(dest, 2048, _TRUNCATE, L"%ls\\%ls", root, suffix)
++    PATH(runtime, L"runtime");
++    PATH(exe, L"runtime\\ssbu_user.exe");
++    PATH(elf, L"binaries\\9.0.2\\main.elf");
++    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES || GetFileAttributesW(elf) == INVALID_FILE_ATTRIBUTES) {
++        if (!test) MessageBoxW(NULL, L"Keep this launcher beside the runtime, binaries and romfs folders.", L"Smash Ultimate 9.0.2", MB_OK | MB_ICONERROR);
++        return 2;
++    }
++    PATH(path, L"romfs"); SetEnvironmentVariableW(L"SSBU_ROMFS", path);
++    PATH(path, L"saves"); CreateDirectoryW(path, NULL); SetEnvironmentVariableW(L"SSBU_USERDATA", path);
++    PATH(path, L"cache"); CreateDirectoryW(path, NULL);
++    PATH(path, L"logs"); CreateDirectoryW(path, NULL);
++    SetEnvironmentVariableW(L"SSBU_EXPERIMENTAL_9_0_2", L"1");
++    SetEnvironmentVariableW(L"SSBU_SKIP_MOVIES", L"1");
++    SetEnvironmentVariableW(L"SSBU_ONLINE", L"0");
++    SetEnvironmentVariableW(L"SSBU_RB_NET", L"0");
++    SetEnvironmentVariableW(L"SSBU_ONLINE_BUILD", NULL);
++    SetEnvironmentVariableW(L"SSBU_ONLINE_PEER", NULL);
++    SetEnvironmentVariableW(L"SSBU_ONLINE_JOIN", NULL);
++    SetEnvironmentVariableW(L"SSBU_ONLINE_LOOPBACK", NULL);
++    SetEnvironmentVariableW(L"SSBU_NET_SIM", NULL);
++    SetEnvironmentVariableW(L"SSBU_ONLINE_PORT", L"0");
++    if (NETWORK_MODE) {
++        /* Direct VPN address: no broadcast discovery, public lobby, STUN or router changes. */
++        SetEnvironmentVariableW(L"SSBU_ONLINE_UPNP", L"off");
++        SetEnvironmentVariableW(L"SSBU_ONLINE_STUN", L"off");
++        SetEnvironmentVariableW(L"SSBU_ONLINE_DIRECT", L"0");
++        SetEnvironmentVariableW(L"SSBU_ONLINE_CODE", L"ssbu-902-radmin1");
++        SetEnvironmentVariableW(L"SSBU_ONLINE_LOG", L"1");
++        SetEnvironmentVariableW(L"SSBU_ONLINE", L"host:39500");
++        if (NETWORK_MODE == 2) {
++            wchar_t address[128], online[160], extra;
++            unsigned a, b, c, d;
++            PATH(path, L"config\\radmin.ini");
++            GetPrivateProfileStringW(L"Radmin", L"host_ip", L"", address, 128, path);
++            if (swscanf(address, L"%u.%u.%u.%u%lc", &a, &b, &c, &d, &extra) != 4 ||
++                a > 255 || b > 255 || c > 255 || d > 255 || a == 0 || a >= 224) {
++                if (!test) MessageBoxW(NULL, L"Open config\\radmin.ini and set host_ip to the host's Radmin IPv4 address (26.x.x.x). Save it, then start Join again.", L"Radmin: set host address", MB_OK | MB_ICONINFORMATION);
++                return 4;
++            }
++            _snwprintf_s(online, 160, _TRUNCATE, L"join:%ls:39500", address);
++            SetEnvironmentVariableW(L"SSBU_ONLINE", online);
++        }
++    }
++    SetEnvironmentVariableW(L"SSBU_VK_PREP", L"0");
++    SetEnvironmentVariableW(L"SSBU_RUNAHEAD", L"0");
++    SetEnvironmentVariableW(L"SSBU_MENU", L"1");
++    SetEnvironmentVariableW(L"SSBU_PAD_BACKEND", L"sdl");
++    PATH(path, L"config\\controllers.ini"); SetEnvironmentVariableW(L"SSBU_CONFIG", path);
++    /* Do not inherit development input sequences, timed tests or audio muting. */
++    const wchar_t *clear[] = {L"SSBU_SEQ", L"SSBU_SCRIPT", L"SSBU_PRESS", L"SSBU_PLAY", L"SSBU_AUDIO_MUTE", L"SSBU_SDK_SELFTEST", L"SSBU_SHOT_EVERY", L"SSBU_SHOT", L"SSBU_SHOW", L"SSBU_KEYBOARD_PLAYER", L"SSBU_PAD_LAYOUT", L"SSBU_PAD_SELFTEST", L"SSBU_PAD_TEST", L"SSBU_XINPUT_SYNTH", L"SSBU_NETWORK_SELFTEST", L"SSBU_DEBUG_MATCH", L"SSBU_DETERMINISTIC", L"SSBU_FIXED_SEED", L"SSBU_SPEED", NULL};
++    for (int i = 0; clear[i]; i++) SetEnvironmentVariableW(clear[i], NULL);
++    GetLocalTime(&now);
++    _snwprintf_s(log, 2048, _TRUNCATE, L"%ls\\logs\\play-%04u%02u%02u-%02u%02u%02u.log", root,
++        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
++    HANDLE output = CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++    HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, NULL);
++    start.dwFlags = STARTF_USESTDHANDLES;
++    start.hStdOutput = start.hStdError = output;
++    start.hStdInput = input;
++    _snwprintf_s(command, 8192, _TRUNCATE, L"\"%ls\" \"%ls\" %d", exe, elf, test ? 60 : 0);
++    BOOL ok = CreateProcessW(exe, command, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, runtime, &start, &child);
++    if (output != INVALID_HANDLE_VALUE) CloseHandle(output);
++    if (input != INVALID_HANDLE_VALUE) CloseHandle(input);
++    if (!ok) {
++        if (!test) MessageBoxW(NULL, L"The game could not start. Check that its runtime DLLs are present.", L"Smash Ultimate 9.0.2", MB_OK | MB_ICONERROR);
++        return 3;
++    }
++    CloseHandle(child.hThread);
++    if (test) {
++        WaitForSingleObject(child.hProcess, INFINITE);
++        DWORD code; GetExitCodeProcess(child.hProcess, &code);
++        CloseHandle(child.hProcess);
++        return (int)code;
++    }
++    CloseHandle(child.hProcess);
++    return 0;
++}
+diff --git a/tools/port/probe_older_build.py b/tools/port/probe_older_build.py
+new file mode 100644
+index 0000000..d8cc95d
+--- /dev/null
++++ b/tools/port/probe_older_build.py
+@@ -0,0 +1,153 @@
++"""Inventory an unsupported dump without enabling it in the production runtime.
++
++python tools/port/probe_older_build.py --main main.elf --sdk sdk.elf \
++    --reference-functions functions.csv --out report.json [--generated gen_eh]
++
++Exact symbol names are candidates, not proof of equivalent behavior. No game
++code, keys or executable bytes are written to the report. An unsupported dump
++remains blocked until its runtime address map and ABI have been verified.
++"""
++import argparse
++import bisect
++import collections
++import csv
++import hashlib
++import json
++from pathlib import Path
++import re
++import struct
++
++import verify_13_0_5 as reference
++
++
++class Image(reference.Elf):
++    def __init__(self, path):
++        header = Path(path).read_bytes()[:64]
++        if header[:6] != b'\x7fELF\x02\x01':
++            raise ValueError('expected a little-endian ELF64 image')
++        if struct.unpack_from('<H', header, 18)[0] != 183:
++            raise ValueError('expected AArch64, not a host executable')
++        super().__init__(path)
++        if len(self.segs) != 3:
++            raise ValueError('expected three load segments')
++        self.tags = {}
++        mod = self.u32(4)
++        if self.rd(mod, 4) != b'MOD0':
++            raise ValueError('missing MOD0')
++        dyn = mod + self.s32(mod + 4)
++        for i in range(4096):
++            tag, value = struct.unpack('<qQ', self.rd(dyn + i * 16, 16))
++            if tag == 0:
++                break
++            self.tags[tag] = value
++        else:
++            raise ValueError('unterminated dynamic table')
++        self.symbols = {}
++        strings = self.rd(self.tags[5], self.tags[10])
++        # The converted images retain the original adjacent dynsym/dynstr layout.
++        count, remainder = divmod(self.tags[5] - self.tags[6], 24)
++        if remainder or not 0 < count < 1000000:
++            raise ValueError('unsupported dynamic symbol layout')
++        for i in range(count):
++            no, info, _, section, address, size = struct.unpack(
++                '<IBBHQQ', self.rd(self.tags[6] + i * 24, 24))
++            end = strings.find(b'\0', no)
++            if no >= len(strings) or end < 0:
++                raise ValueError('invalid symbol name')
++            name = strings[no:end].decode('utf-8', 'replace')
++            if name and section:
++                self.symbols[name] = {'offset': address, 'size': size, 'type': info & 15}
++
++    def summary(self):
++        return {'sha256': hashlib.sha256(self.b).hexdigest(),
++                'segments': [{'address': hex(v), 'file_size': s, 'memory_size': m}
++                             for v, _, s, m in self.segs],
++                'defined_symbols': len(self.symbols)}
++
++
++def audit(main, sdk, functions, generated=None):
++    rows = []
++    with open(functions, newline='', encoding='utf-8-sig') as f:
++        for row in csv.DictReader(f):
++            rows.append((int(row['Address'], 16) - reference.BASE,
++                         int(row['Size']), row['Name']))
++    rows.sort()
++    starts = [r[0] for r in rows]
++    wrapped, raw = reference.source_addresses()
++    addresses = set(wrapped) | (set(raw) - set(reference.RAW))
++    obligations = []
++    for address in sorted(addresses):
++        item = {'reference_offset': hex(address), 'sites': wrapped.get(address, []) + raw.get(address, []),
++                'status': 'unresolved', 'candidate_offset': None}
++        index = bisect.bisect_right(starts, address) - 1
++        if address < reference.RO4 and index >= 0:
++            start, size, name = rows[index]
++            if start <= address < start + size:
++                item['reference_function'] = name
++                item['interior_offset'] = address - start
++                candidate = main.symbols.get(name)
++                if candidate and candidate['type'] == 2 and address == start:
++                    item['candidate_offset'] = hex(candidate['offset'])
++                    item['status'] = 'symbol_candidate_needs_validation'
++        obligations.append(item)
++    roots = []
++    config = Path(__file__).resolve().parents[1] / 'lifter' / 'sdklift_roots.txt'
++    for line in config.read_text(encoding='utf-8').splitlines():
++        words = line.split('#', 1)[0].split()
++        if words and words[0] not in ('cut', 'trap', 'addr'):
++            roots.append(words[1] if words[0] == 'lift' else words[0])
++    missing = sorted(set(roots) - sdk.symbols.keys())
++    unwind = reference.unwind_functions(main)
++    report = {'status': 'research_only_not_playable', 'main': main.summary(), 'sdk': sdk.summary(),
++              'unwind_function_count': len(unwind),
++              'sdk_roots': {'count': len(set(roots)), 'missing': missing,
++                            'text_size_matches_upstream': sdk.segs[0][2] == 0x540950,
++                            'note': 'matching layout/names alone do not establish identical SDK code'},
++              'address_obligations': obligations,
++              'address_status_counts': dict(collections.Counter(i['status'] for i in obligations)),
++              'blockers': ['Unsupported runtime address map and game object layouts.',
++                           'Generated code requires compilation and instruction correctness tests.',
++                           'Boot, graphics, sound, input and each game mode require runtime tests.',
++                           'DLC availability depends on content present in this game update.']}
++    if generated:
++        traps = collections.Counter()
++        in_functions = collections.Counter()
++        function_starts = sorted(unwind)
++        function_ends = []
++        maximum_end = 0
++        for start in function_starts:
++            maximum_end = max(maximum_end, start + unwind[start])
++            function_ends.append(maximum_end)
++        files = list(Path(generated).glob('c_*.c'))
++        for path in files:
++            text = path.read_text(encoding='utf-8')
++            for pc, reason in re.findall(r'guest_unimpl\(0x([0-9a-f]+)ULL, [^\n]*?, "([^"\n]+)"\)', text):
++                traps[reason] += 1
++                offset = int(pc, 16) - reference.BASE
++                index = bisect.bisect_right(function_starts, offset) - 1
++                if index >= 0 and offset < function_ends[index]:
++                    in_functions[reason] += 1
++        report['generated_code'] = {'files': len(files), 'unimplemented_markers': dict(traps),
++                                    'markers_inside_unwind_function_ranges': dict(in_functions),
++                                    'note': 'Static scans include padding/data; markers do not prove reachable failures.'}
++    return report
++
++
++def main():
++    p = argparse.ArgumentParser(description=__doc__)
++    p.add_argument('--main', required=True)
++    p.add_argument('--sdk', required=True)
++    p.add_argument('--reference-functions', required=True)
++    p.add_argument('--out', required=True)
++    p.add_argument('--generated')
++    a = p.parse_args()
++    report = audit(Image(a.main), Image(a.sdk), a.reference_functions, a.generated)
++    target = Path(a.out)
++    target.parent.mkdir(parents=True, exist_ok=True)
++    target.write_text(json.dumps(report, indent=2), encoding='utf-8')
++    print(json.dumps({k: report[k] for k in ('status', 'unwind_function_count', 'sdk_roots', 'address_status_counts')}, indent=2))
++    print('Report:', target.resolve())
++
++
++if __name__ == '__main__':
++    main()
