@@ -6,6 +6,10 @@ The underlying recompilation engine, renderer and netcode are upstream work. Thi
 
 Current upstream development is at [OpenSmash-Ultimate/OpenSmash-Ultimate](https://github.com/OpenSmash-Ultimate/OpenSmash-Ultimate). This patch targets the older [ssbu-recomp checkout at `fea28c18b785372b5024ece0a2ea52e860b1fa04`](https://github.com/OpenSmash-Ultimate/ssbu-recomp/tree/fea28c18b785372b5024ece0a2ea52e860b1fa04). It is not an add-on for the latest upstream release.
 
+## Local gameplay status
+
+The maintainer reports playing the private Windows 9.0.2 build. The local package manifest records DLC through Steve. The published tools are a separate source package and require a compatible runtime built from your own game and update dumps. Independent gameplay and remote multiplayer testing remain open.
+
 ## Included features and status
 
 - Desktop menu for launch, supported graphics settings and experimental host/join controls.
@@ -13,7 +17,7 @@ Current upstream development is at [OpenSmash-Ultimate/OpenSmash-Ultimate](https
 - Optional refresh-rate helper: where supported, temporarily selects 120/60 Hz for a 60 Hz frame cadence, then attempts to restore the previous mode on normal exit. **Off by default; not a demonstrated FPS improvement.**
 - Unchanged historical compatibility patch, generic configuration templates, tests and Windows CI.
 
-Confirmed for this release: all five launcher variants compile, the patch applies to its exact historical base, and 32 game-independent checks pass locally. Real matches, remote synchronization, roster correctness, performance gains and full game compatibility are **not established**. See [validation](docs/VALIDATION.md).
+Confirmed for this release: all five launcher variants compile, the patch applies to its exact historical base, and 32 game-independent checks pass locally. Completed matches, remote synchronization, roster correctness, performance gains and full compatibility remain unverified by the published tests. See [validation](docs/VALIDATION.md).
 
 ## Prerequisites
 
