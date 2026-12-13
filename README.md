@@ -1,5 +1,7 @@
 # Smash Ultimate 9.0.2 Windows Tools
 
+[Source release](https://github.com/TRYINGTHINGSYO/Smash-Ultimate-9.0.2-Windows-Tools/releases/tag/v0.1.0-source) · [Compatibility](docs/COMPATIBILITY.md) · [Validation](docs/VALIDATION.md) · [Notices](NOTICE.md)
+
 **Experimental source tools, not a playable game download.** Windows launchers, configuration helpers and a historical 9.0.2 compatibility patch for Super Smash Bros. Ultimate static recompilation.
 
 The underlying recompilation engine, renderer and netcode are upstream work. This repository contains no Nintendo game files, translated game-function bodies, compiled game code, keys, firmware, assets, DLC, saves or private configuration.
@@ -112,3 +114,7 @@ LICENSE, NOTICE.md           licensing, provenance and changes
 This combined source release is **GPL-3.0-only**, conservatively matching the historical upstream version-3 notice. The original full GPLv3 text is retained in [LICENSE](LICENSE). [NOTICE.md](NOTICE.md) explains attribution and the correction from the supplied package's broader wording. The license does not grant rights to Nintendo content or third-party dependencies, none of which are bundled.
 
 Unofficial; no affiliation with Nintendo, upstream maintainers, Radmin or Parsec. Submit tools-only fixes with reproducible tests; do not upload installed game folders, generated game code or personal configuration.
+
+## Contributing
+
+Run `test.cmd` before submitting a launcher change. Report the compiler version and the specific configuration or path case tested. Keep game data, generated binaries and private configuration out of submissions.
